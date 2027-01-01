@@ -3,18 +3,10 @@ name: Build Samsung kernelsu.ko (android16-6.12)
 on:
   workflow_dispatch:
     inputs:
-      ksun_ref:
-        description: "Tag/branch KernelSU-Next"
+      ksun_tag:
+        description: "KernelSU-Next tag"
         required: true
         default: "v3.5.0"
-      target_release:
-        description: "Kernel vermagic target (sesuai A24)"
-        required: true
-        default: "6.12.69-android16-6-abA245FXXSEGZK2-4k"
-      ddk_image:
-        description: "Docker DDK image"
-        required: true
-        default: "ghcr.io/ylarod/ddk-min:android16-6.12"
 
 jobs:
   build-ko:
@@ -25,283 +17,285 @@ jobs:
 
       - name: Clone KernelSU-Next
         run: |
-          git clone --depth 1 --branch "${{ github.event.inputs.ksun_ref }}" \
+          rm -rf ksun-src
+          git clone --branch "${{ inputs.ksun_tag }}" --depth 1 \
             https://github.com/KernelSU-Next/KernelSU-Next.git ksun-src
 
       - name: Apply & auto-port Samsung KDP/RKP/DEFEX patch
         run: |
-          mkdir -p /tmp/patch-work
+          mkdir -p /tmp/patch-work /tmp/ko-out
           curl -fsSL \
-            "https://raw.githubusercontent.com/DienoX/Root-My-Galaxy-PayloadsS25k30/main/kernelsu/patches/KernelSU-v3.2.5-samsung-kdp-rkp-defex.patch" \
+            https://raw.githubusercontent.com/DienoX/Root-My-Galaxy-PayloadsS25k30/main/kernelsu/patches/KernelSU-v3.2.5-samsung-kdp-rkp-defex.patch \
             -o /tmp/patch-work/samsung.patch
 
           cd ksun-src
-          git apply --whitespace=nowarn \
-            --include='kernel/compat/samsung_defex.c' \
-            --include='kernel/compat/samsung_defex.h' \
-            --include='kernel/compat/samsung_kdp.c' \
-            --include='kernel/include/ksu_samsung_kdp.h' \
-            --include='kernel/hook/syscall_hook.h' \
-            --include='kernel/policy/app_profile.c' \
-            /tmp/patch-work/samsung.patch
+          git apply --reject --whitespace=nowarn /tmp/patch-work/samsung.patch || true
 
-          python3 - << 'PYEOF'
-          import re, sys
+          python3 - << 'EOF'
+          import re, pathlib, sys
+
+          root = pathlib.Path(".")
+          errors = 0
 
           def read(p):
-              with open(p, 'r') as f:
-                  return f.read()
+              return (root / p).read_text(encoding="utf-8")
 
           def write(p, s):
-              with open(p, 'w') as f:
-                  f.write(s)
+              (root / p).write_text(s, encoding="utf-8")
 
-          errors = []
-          def fail(msg):
-              print("FAIL:", msg)
-              errors.append(msg)
-
-          patch_txt = read("/tmp/patch-work/samsung.patch")
-
-          # 0) Fix missing <linux/pid.h> for task_pid_nr in samsung_kdp.c (kernel 6.12)
-          p = "kernel/compat/samsung_kdp.c"
-          s = read(p)
-          if "<linux/pid.h>" not in s:
-              s = "#include <linux/pid.h>\n" + s
-              write(p, s)
-              print("OK:", p, "(added <linux/pid.h>)")
-
-          # 1) kernel/Kbuild
+          # 1. kernel/Kbuild
           p = "kernel/Kbuild"
           s = read(p)
           if "compat/samsung_kdp.o" not in s:
-              s2 = re.sub(
-                  r'(kernelsu-objs\s*:=\s*core/init\.o\n)',
-                  r'\1\nkernelsu-objs += compat/samsung_kdp.o\nkernelsu-objs += compat/samsung_defex.o\n',
-                  s, count=1
+              s = s.replace(
+                  "kernelsu-objs := core/init.o\n",
+                  "kernelsu-objs := core/init.o\n\nkernelsu-objs += compat/samsung_kdp.o\nkernelsu-objs += compat/samsung_defex.o\n",
+                  1,
               )
-              if s2 == s:
-                  fail("Kbuild: kernelsu-objs anchor not found")
-              s = s2
           if "CONFIG_KSU_SAMSUNG_KDP" not in s:
-              s += """
-          ifeq ($(CONFIG_KSU_SAMSUNG_KDP),y)
-          ccflags-y += -DCONFIG_KSU_SAMSUNG_KDP=1
-          endif
-          ifeq ($(CONFIG_KSU_SAMSUNG_RKP),y)
-          ccflags-y += -DCONFIG_KSU_SAMSUNG_RKP=1
-          endif
-          ifeq ($(CONFIG_KSU_SAMSUNG_DEFEX),y)
-          ccflags-y += -DCONFIG_KSU_SAMSUNG_DEFEX=1
-          endif
-          ifeq ($(CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT),y)
-          ccflags-y += -DCONFIG_KSU_SAMSUNG_NO_PATCH_TEXT=1
-          endif
-          ccflags-y += -I$(objtree)/security/selinux -I$(objtree)/security/selinux/include
-          ccflags-y += -I$(KSU_KERNEL_DIR)/..
-          """.replace("          ", "")
+              s += (
+                  "\nifeq ($(CONFIG_KSU_SAMSUNG_KDP),y)\n"
+                  "ccflags-y += -DCONFIG_KSU_SAMSUNG_KDP=1\n"
+                  "endif\n"
+                  "ifeq ($(CONFIG_KSU_SAMSUNG_RKP),y)\n"
+                  "ccflags-y += -DCONFIG_KSU_SAMSUNG_RKP=1\n"
+                  "endif\n"
+                  "ifeq ($(CONFIG_KSU_SAMSUNG_DEFEX),y)\n"
+                  "ccflags-y += -DCONFIG_KSU_SAMSUNG_DEFEX=1\n"
+                  "endif\n"
+                  "ifeq ($(CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT),y)\n"
+                  "ccflags-y += -DCONFIG_KSU_SAMSUNG_NO_PATCH_TEXT=1\n"
+                  "endif\n"
+                  "ccflags-y += -I$(objtree)/security/selinux -I$(objtree)/security/selinux/include\n"
+                  "ccflags-y += -I$(KSU_KERNEL_DIR)/..\n"
+              )
           write(p, s)
-          print("OK:", p)
+          print(f"OK: {p}")
 
-          # 2) kernel/core/init.c
+          # 2. kernel/compat/samsung_kdp.c (missing linux/pid.h for task_pid_nr)
+          p = "kernel/compat/samsung_kdp.c"
+          if (root / p).exists():
+              s = read(p)
+              if "<linux/pid.h>" not in s:
+                  s = "#include <linux/pid.h>\n" + s
+                  write(p, s)
+              print(f"OK: {p}")
+
+          # 3. kernel/core/init.c
           p = "kernel/core/init.c"
           s = read(p)
           if "ksu_samsung_kdp.h" not in s:
-              s2 = s.replace(
-                  '#include "policy/allowlist.h"',
-                  '#include "policy/allowlist.h"\n#include "ksu_samsung_kdp.h"\n#include "compat/samsung_defex.h"',
-                  1
+              s = s.replace(
+                  '#include "policy/allowlist.h"\n',
+                  '#include "policy/allowlist.h"\n#include "ksu_samsung_kdp.h"\n#include "compat/samsung_defex.h"\n',
+                  1,
               )
-              if s2 == s:
-                  fail("init.c: include anchor not found")
-              s = s2
           if "ksu_samsung_kdp_init()" not in s:
-              m2 = re.search(r'([ \t]*ksu_cred\s*=\s*prepare_creds\(\);)', s)
-              if m2:
-                  ins = (
-                      "#ifdef CONFIG_KSU_SAMSUNG_KDP\n"
-                      '\tpr_info("Samsung KDP credential reference handling enabled\\n");\n'
-                      "#endif\n"
-                      "\tksu_init_symbol_resolver();\n"
-                      "\tret = ksu_samsung_kdp_init();\n"
-                      "\tif (ret)\n"
-                      "\t\treturn ret;\n\n"
-                  )
-                  head = s[:m2.start()] + ins
-                  tail = s[m2.start():]
-                  tail = re.sub(r'\n[ \t]*ksu_init_symbol_resolver\(\);\s*\n', '\n', tail, count=1)
-                  tail2 = re.sub(
-                      r'([ \t]*ksu_syscall_hook_init\(\);)',
-                      '\tret = ksu_samsung_defex_init();\n'
-                      '\tif (ret) {\n'
-                      '\t\tksu_put_cred(ksu_cred);\n'
-                      '\t\tksu_samsung_kdp_exit();\n'
-                      '\t\treturn ret;\n'
-                      '\t}\n\n\\1',
-                      tail, count=1
-                  )
-                  if tail2 == tail:
-                      fail("init.c: ksu_syscall_hook_init anchor not found")
-                  s = head + tail2
-              else:
-                  fail("init.c: prepare_creds anchor not found")
-              s2 = re.sub(
-                  r'([ \t]*)put_cred\(ksu_cred\);',
-                  r'\1ksu_samsung_defex_exit();\n\1ksu_put_cred(ksu_cred);\n\1ksu_samsung_kdp_exit();',
-                  s, count=1
+              old_prep = "\tksu_cred = prepare_creds();\n"
+              new_prep = (
+                  "#ifdef CONFIG_KSU_SAMSUNG_KDP\n"
+                  '\tpr_info("Samsung KDP credential reference handling enabled\\n");\n'
+                  "#endif\n"
+                  "\tksu_init_symbol_resolver();\n"
+                  "\tret = ksu_samsung_kdp_init();\n"
+                  "\tif (ret)\n"
+                  "\t\treturn ret;\n\n"
+                  "\tksu_cred = prepare_creds();\n"
               )
-              if s2 == s:
-                  fail("init.c: put_cred(ksu_cred) anchor not found")
-              s = s2
-          write(p, s)
-          print("OK:", p)
+              if old_prep not in s:
+                  print("FAIL: init.c prepare_creds not found")
+                  errors += 1
+              else:
+                  s = s.replace(old_prep, new_prep, 1)
 
-          # 3) kernel/feature/sucompat.c
+              s = s.replace("\tksu_init_symbol_resolver();\n\n", "", 1)
+              old_sel = (
+                  "\tret = ksu_selinux_inode_init();\n"
+                  "\tif (ret) {\n"
+                  "\t\tput_cred(ksu_cred);\n"
+                  "\t\tksu_cred = NULL;\n"
+                  "\t\treturn ret;\n"
+                  "\t}\n"
+              )
+              new_sel = (
+                  "\tret = ksu_selinux_inode_init();\n"
+                  "\tif (ret) {\n"
+                  "\t\tksu_samsung_defex_exit();\n"
+                  "\t\tksu_put_cred(ksu_cred);\n"
+                  "\t\tksu_samsung_kdp_exit();\n"
+                  "\t\tksu_cred = NULL;\n"
+                  "\t\treturn ret;\n"
+                  "\t}\n\n"
+                  "\tret = ksu_samsung_defex_init();\n"
+                  "\tif (ret) {\n"
+                  "\t\tksu_put_cred(ksu_cred);\n"
+                  "\t\tksu_samsung_kdp_exit();\n"
+                  "\t\treturn ret;\n"
+                  "\t}\n"
+              )
+              if old_sel not in s:
+                  print("FAIL: init.c selinux_inode_init block not found")
+                  errors += 1
+              else:
+                  s = s.replace(old_sel, new_sel, 1)
+          write(p, s)
+          print(f"OK: {p}")
+
+          # 4. kernel/feature/sucompat.c
           p = "kernel/feature/sucompat.c"
           s = read(p)
-          s2 = re.sub(r'void\s+__exit\s+ksu_sucompat_exit\b', 'void ksu_sucompat_exit', s)
-          if s2 != s:
-              write(p, s2)
-              print("OK:", p)
-          else:
-              print("INFO:", p, "(unchanged)")
+          s = s.replace("void __exit ksu_sucompat_exit()", "void ksu_sucompat_exit()", 1)
+          write(p, s)
+          print(f"OK: {p}")
 
-          # 4) kernel/hook/arm64/patch_memory.c (early return guard)
+          # 5. kernel/hook/arm64/patch_memory.c
           p = "kernel/hook/arm64/patch_memory.c"
           s = read(p)
           if "CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT" not in s:
-              m = re.search(r'(int\s+ksu_patch_text\s*\([^)]*\)\s*\{\s*\n)', s)
-              if m:
+              m = re.search(r"int ksu_patch_text\([^)]*\)\s*\{\n", s)
+              if not m:
+                  print("FAIL: patch_memory.c ksu_patch_text not found")
+                  errors += 1
+              else:
                   guard = (
                       "#ifdef CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT\n"
-                      '\tpr_warn("patch_text disabled for this Samsung target: dst=0x%lx len=%zu flags=0x%x\\n", '
-                      "(unsigned long)dst, len, flags);\n"
+                      '\tpr_warn("patch_text disabled for this Samsung target: dst=0x%lx len=%zu flags=0x%x\\n", (unsigned long)dst, len, flags);\n'
                       "\treturn -EOPNOTSUPP;\n"
                       "#endif\n"
                   )
                   s = s[:m.end()] + guard + s[m.end():]
-                  write(p, s)
-                  print("OK:", p)
-              else:
-                  fail("patch_memory.c: ksu_patch_text signature not found")
+          write(p, s)
+          print(f"OK: {p}")
 
-          # 5) kernel/hook/arm64/syscall_hook.c
+          # 6. kernel/hook/arm64/syscall_hook.c (escaped \\n!)
           p = "kernel/hook/arm64/syscall_hook.c"
           s = read(p)
           if "int ksu_syscall_table_hook(" not in s:
-              s2 = re.sub(
-                  r'void\s+ksu_syscall_table_hook\s*\(\s*int\s+nr,\s*syscall_fn_t\s+fn,\s*syscall_fn_t\s*\*old\s*\)\s*\{',
-                  'int ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)\n{\n\tint ret;',
-                  s, count=1
+              s = s.replace(
+                  "void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)\n{\n",
+                  "int ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)\n{\n\tint ret;\n",
+                  1,
               )
-              if s2 == s:
-                  fail("syscall_hook.c: ksu_syscall_table_hook signature not found")
-              s = s2
-              s = re.sub(r'(if\s*\(\s*ksu_syscall_table\s*==\s*NULL\s*\)\s*\n\s*)return;', r'\1return -ENOENT;', s, count=1)
-              s = re.sub(r'(pr_info\("invalid nr: %d\\n", nr\);\s*\n\s*)return;', r'\1return -EINVAL;', s, count=1)
-              s = re.sub(
-                  r'patch_syscall_table\(nr,\s*fn\);',
-                  'ret = patch_syscall_table(nr, fn);\n\tif (ret) {\n\t\tmutex_unlock(&hooked_entries_lock);\n\t\treturn ret;\n\t}',
-                  s, count=1
+              s = s.replace(
+                  "    if (ksu_syscall_table == NULL)\n        return;\n",
+                  "    if (ksu_syscall_table == NULL)\n        return -ENOENT;\n",
+                  1,
               )
-              s = re.sub(
-                  r'(ret = patch_syscall_table\(nr, fn\);[\s\S]*?mutex_unlock\(&hooked_entries_lock\);\s*\n)(\})',
-                  r'\1\treturn 0;\n\2',
-                  s, count=1
+              s = s.replace(
+                  '        pr_info("invalid nr: %d\\n", nr);\n        return;\n',
+                  '        pr_info("invalid nr: %d\\n", nr);\n        return -EINVAL;\n',
+                  1,
               )
-          s2 = re.sub(
-              r'ksu_syscall_table_hook\(ksu_dispatcher_nr,\s*\(syscall_fn_t\)ksu_syscall_dispatcher,\s*NULL\);',
-              'if (ksu_syscall_table_hook(ksu_dispatcher_nr, (syscall_fn_t)ksu_syscall_dispatcher, NULL)) {\n'
-              '\t\tpr_warn("dispatcher unavailable at slot %d; syscall event hooks disabled\\n", ni_slot);\n'
-              '\t\tksu_dispatcher_nr = -1;\n'
-              '\t\treturn;\n'
-              '\t}',
-              s, count=1
+              s = s.replace(
+                  "    patch_syscall_table(nr, fn);\n\n    mutex_unlock(&hooked_entries_lock);\n",
+                  "    ret = patch_syscall_table(nr, fn);\n\tif (ret) {\n\t\tmutex_unlock(&hooked_entries_lock);\n\t\treturn ret;\n\t}\n\n    mutex_unlock(&hooked_entries_lock);\n\treturn 0;\n",
+                  1,
+              )
+          old_disp = (
+              "    ksu_syscall_table_hook(ksu_dispatcher_nr,\n"
+              "                           (syscall_fn_t)ksu_syscall_dispatcher, NULL);\n"
           )
-          if s2 == s and "dispatcher unavailable at slot" not in s:
-              fail("syscall_hook.c: dispatcher hook call not found")
-          write(p, s2)
-          print("OK:", p)
+          new_disp = (
+              "    if (ksu_syscall_table_hook(ksu_dispatcher_nr, (syscall_fn_t)ksu_syscall_dispatcher, NULL)) {\n"
+              '\t\tpr_warn("dispatcher unavailable at slot %d; syscall event hooks disabled\\n", ni_slot);\n'
+              "\t\tksu_dispatcher_nr = -1;\n"
+              "\t\treturn;\n"
+              "\t}\n"
+          )
+          if old_disp in s:
+              s = s.replace(old_disp, new_disp, 1)
+          write(p, s)
+          print(f"OK: {p}")
 
-          # 6) kernel/hook/syscall_hook_manager.c
+          # 7. kernel/hook/syscall_hook_manager.c
           p = "kernel/hook/syscall_hook_manager.c"
           s = read(p)
           if "<linux/task_work.h>" not in s:
               s = "#include <linux/task_work.h>\n" + s
-          if "samsung_sucompat_hook_init" not in s:
-              sec = patch_txt.split("diff --git a/kernel/hook/syscall_hook_manager.c ")[1].split("diff --git ")[0]
-              hunk1 = sec.split("@@ -21,6")[1].split("@@ -126,6")[0]
-              added = "\n".join(line[1:] for line in hunk1.splitlines()[1:] if line.startswith("+"))
-              s2 = s.replace(
-                  '#include "hook/syscall_event_bridge.h"',
-                  '#include "hook/syscall_event_bridge.h"\n' + added,
-                  1
-              )
-              if s2 == s:
-                  fail("syscall_hook_manager.c: include anchor not found")
-              s = s2
-              s2 = re.sub(
-                  r'(pr_info\("hook_manager: ksu_hook_manager_init called\\n"\);\s*\n)',
-                  r'\1\n\tif (ksu_dispatcher_nr < 0) {\n'
-                  r'\t\tpr_warn("hook_manager: dispatcher unavailable; syscall event hooks disabled\\n");\n'
-                  r'#if defined(CONFIG_KSU_SAMSUNG_RKP) && defined(CONFIG_KRETPROBES) && defined(__aarch64__)\n'
-                  r'\t\tsamsung_setresuid_hook_init();\n'
-                  r'\t\t{\n'
-                  r'\t\t\tint ret = samsung_sucompat_hook_init();\n'
-                  r'\t\t\tif (ret)\n'
-                  r'\t\t\t\tpr_err("hook_manager: Samsung sucompat hook init failed: %d\\n", ret);\n'
-                  r'\t\t}\n'
-                  r'#endif\n'
-                  r'\t\treturn;\n'
-                  r'\t}\n'
-                  r'\tsyscall_hook_manager_initialized = true;\n',
-                  s, count=1
-              )
-              if s2 == s:
-                  fail("syscall_hook_manager.c: init anchor not found")
-              s = s2
-              s2 = re.sub(
-                  r'(pr_info\("hook_manager: ksu_hook_manager_exit called\\n"\);\s*\n)',
-                  r'\1\tif (!syscall_hook_manager_initialized) {\n'
-                  r'#if defined(CONFIG_KSU_SAMSUNG_RKP) && defined(CONFIG_KRETPROBES) && defined(__aarch64__)\n'
-                  r'\t\tsamsung_sucompat_hook_exit();\n'
-                  r'\t\tsamsung_setresuid_hook_exit();\n'
-                  r'#endif\n'
-                  r'\t\tksu_syscall_hook_exit();\n'
-                  r'\t\treturn;\n'
-                  r'\t}\n',
-                  s, count=1
-              )
-              if s2 == s:
-                  fail("syscall_hook_manager.c: exit anchor not found")
-              s = s2
-          write(p, s)
-          print("OK:", p)
 
-          # 7) kernel/hook/tp_marker.c
+          if "samsung_sucompat_hook_init" not in s:
+              rej_path = root / "kernel/hook/syscall_hook_manager.c.rej"
+              if not rej_path.exists():
+                  print("FAIL: syscall_hook_manager.c.rej not found")
+                  errors += 1
+              else:
+                  rej = rej_path.read_text(encoding="utf-8")
+                  added = []
+                  in_top = False
+                  for line in rej.splitlines():
+                      if line.startswith('+#include "policy/allowlist.h"'):
+                          in_top = True
+                      if in_top:
+                          if line.startswith("@@"):
+                              break
+                          if line.startswith("+"):
+                              added.append(line[1:])
+                  block = "\n".join(added) + "\n"
+                  anchor = '#include "hook/syscall_event_bridge.h"\n'
+                  if anchor not in s:
+                      print("FAIL: syscall_hook_manager.c anchor not found")
+                      errors += 1
+                  else:
+                      s = s.replace(anchor, anchor + block, 1)
+
+          if "ksu_dispatcher_nr < 0" not in s:
+              anchor_init = '    pr_info("hook_manager: ksu_hook_manager_init called\\n");\n'
+              init_block = (
+                  "\n\tif (ksu_dispatcher_nr < 0) {\n"
+                  '\t\tpr_warn("hook_manager: dispatcher unavailable; syscall event hooks disabled\\n");\n'
+                  "#if defined(CONFIG_KSU_SAMSUNG_RKP) && defined(CONFIG_KRETPROBES) && defined(__aarch64__)\n"
+                  "\t\tsamsung_setresuid_hook_init();\n"
+                  "\t\t{\n"
+                  "\t\t\tint ret = samsung_sucompat_hook_init();\n"
+                  "\t\t\tif (ret)\n"
+                  '\t\t\t\tpr_err("hook_manager: Samsung sucompat hook init failed: %d\\n", ret);\n'
+                  "\t\t}\n"
+                  "#endif\n"
+                  "\t\treturn;\n"
+                  "\t}\n"
+                  "\tsyscall_hook_manager_initialized = true;\n"
+              )
+              s = s.replace(anchor_init, anchor_init + init_block, 1)
+
+          if "!syscall_hook_manager_initialized" not in s:
+              anchor_exit = '    pr_info("hook_manager: ksu_hook_manager_exit called\\n");\n'
+              exit_block = (
+                  "\tif (!syscall_hook_manager_initialized) {\n"
+                  "#if defined(CONFIG_KSU_SAMSUNG_RKP) && defined(CONFIG_KRETPROBES) && defined(__aarch64__)\n"
+                  "\t\tsamsung_sucompat_hook_exit();\n"
+                  "\t\tsamsung_setresuid_hook_exit();\n"
+                  "#endif\n"
+                  "\t\tksu_syscall_hook_exit();\n"
+                  "\t\treturn;\n"
+                  "\t}\n"
+              )
+              s = s.replace(anchor_exit, anchor_exit + exit_block, 1)
+
+          write(p, s)
+          print(f"OK: {p}")
+
+          # 8. kernel/hook/tp_marker.c
           p = "kernel/hook/tp_marker.c"
           s = read(p)
           if "ksu_samsung_kdp.h" not in s:
-              s2 = s.replace(
-                  '#include "policy/allowlist.h"',
-                  '#include "policy/allowlist.h"\n#include "ksu_samsung_kdp.h"',
-                  1
+              s = s.replace(
+                  '#include "policy/allowlist.h"\n',
+                  '#include "policy/allowlist.h"\n#include "ksu_samsung_kdp.h"\n',
+                  1,
               )
-              if s2 == s:
-                  fail("tp_marker.c: allowlist include not found")
-              s = s2
-          s = s.replace("put_cred(cred);", "ksu_put_cred(cred);")
+          s = s.replace("        put_cred(cred);\n", "        ksu_put_cred(cred);\n", 1)
           write(p, s)
-          print("OK:", p)
+          print(f"OK: {p}")
 
-          if errors:
-              print("TOTAL ERRORS:", len(errors))
-              sys.exit(1)
-          print("ALL 7 KERNEL FILES AUTO-PORTED CLEANLY!")
-          PYEOF
+          # Clean .rej files so tree stays neat
+          for rej in root.rglob("*.rej"):
+              rej.unlink()
+
+          print(f"TOTAL ERRORS: {errors}")
+          sys.exit(1 if errors else 0)
+          EOF
 
           git diff > /tmp/patch-work/samsung-v3.5.0-ported.patch
-          ls -lh /tmp/patch-work/samsung-v3.5.0-ported.patch
 
       - name: Build android16-6.12_kernelsu.ko in DDK container
         run: |
@@ -309,36 +303,28 @@ jobs:
           docker run --rm \
             -v "$PWD/ksun-src:/workspace" \
             -v "/tmp/ko-out:/out" \
-            -w /workspace/kernel \
-            "${{ github.event.inputs.ddk_image }}" \
+            ghcr.io/ylarod/ddk-min:android16-6.12 \
             bash -lc '
               set -e
-              TARGET_REL="${{ github.event.inputs.target_release }}"
-              if [ -f "$KDIR/include/config/kernel.release" ]; then
-                echo "$TARGET_REL" > "$KDIR/include/config/kernel.release"
-              fi
-              if [ -f "$KDIR/include/generated/utsrelease.h" ]; then
-                sed -i "s/#define UTS_RELEASE .*/#define UTS_RELEASE \"$TARGET_REL\"/" "$KDIR/include/generated/utsrelease.h"
-              fi
-              make -C "$KDIR" M="$PWD" \
+              cd /workspace/kernel
+              make -C /opt/ddk/kdir/android16-6.12 M=$PWD \
+                ARCH=arm64 LLVM=1 \
                 CONFIG_KSU=m \
                 CONFIG_KSU_SAMSUNG_KDP=y \
                 CONFIG_KSU_SAMSUNG_RKP=y \
                 CONFIG_KSU_SAMSUNG_DEFEX=y \
                 CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT=y \
-                KSU_VERSION_TAG="${{ github.event.inputs.ksun_ref }}" \
                 modules 2>&1 | tee /out/ko-build.log
-              llvm-strip -d kernelsu.ko || true
-              cp -v kernelsu.ko /out/android16-6.12_kernelsu.ko
+              llvm-strip -d kernelsu.ko
+              cp kernelsu.ko /out/android16-6.12_kernelsu.ko
+              ls -lh /out/android16-6.12_kernelsu.ko
             '
-          ls -lh /tmp/ko-out/
 
       - name: Upload Samsung android16-6.12_kernelsu.ko
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: samsung-ko-android16-6.12-${{ github.event.inputs.ksun_ref }}
+          name: samsung-ko-android16-6.12-${{ inputs.ksun_tag }}
           path: |
             /tmp/ko-out/
             /tmp/patch-work/samsung-v3.5.0-ported.patch
-          if-no-files-found: warn
