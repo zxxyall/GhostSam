@@ -226,6 +226,8 @@ jobs:
           # 6) kernel/hook/syscall_hook_manager.c
           p = "kernel/hook/syscall_hook_manager.c"
           s = read(p)
+          if "<linux/task_work.h>" not in s:
+              s = "#include <linux/task_work.h>\n" + s
           if "samsung_sucompat_hook_init" not in s:
               sec = patch_txt.split("diff --git a/kernel/hook/syscall_hook_manager.c ")[1].split("diff --git ")[0]
               hunk1 = sec.split("@@ -21,6")[1].split("@@ -126,6")[0]
@@ -244,9 +246,11 @@ jobs:
                   r'\t\tpr_warn("hook_manager: dispatcher unavailable; syscall event hooks disabled\\n");\n'
                   r'#if defined(CONFIG_KSU_SAMSUNG_RKP) && defined(CONFIG_KRETPROBES) && defined(__aarch64__)\n'
                   r'\t\tsamsung_setresuid_hook_init();\n'
-                  r'\t\tret = samsung_sucompat_hook_init();\n'
-                  r'\t\tif (ret)\n'
-                  r'\t\t\tpr_err("hook_manager: Samsung sucompat hook init failed: %d\\n", ret);\n'
+                  r'\t\t{\n'
+                  r'\t\t\tint ret = samsung_sucompat_hook_init();\n'
+                  r'\t\t\tif (ret)\n'
+                  r'\t\t\t\tpr_err("hook_manager: Samsung sucompat hook init failed: %d\\n", ret);\n'
+                  r'\t\t}\n'
                   r'#endif\n'
                   r'\t\treturn;\n'
                   r'\t}\n'
