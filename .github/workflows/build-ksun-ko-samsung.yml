@@ -63,6 +63,14 @@ jobs:
 
           patch_txt = read("/tmp/patch-work/samsung.patch")
 
+          # 0) Fix missing <linux/pid.h> for task_pid_nr in samsung_kdp.c (kernel 6.12)
+          p = "kernel/compat/samsung_kdp.c"
+          s = read(p)
+          if "<linux/pid.h>" not in s:
+              s = "#include <linux/pid.h>\n" + s
+              write(p, s)
+              print("OK:", p, "(added <linux/pid.h>)")
+
           # 1) kernel/Kbuild
           p = "kernel/Kbuild"
           s = read(p)
