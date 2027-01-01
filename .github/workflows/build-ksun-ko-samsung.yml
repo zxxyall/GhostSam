@@ -260,7 +260,7 @@ jobs:
                   else:
                       s = s.replace(anchor, anchor + block, 1)
 
-          # Wajib masuk ke ksu_syscall_hook_manager_init()
+          # Wajib masuk ke ksu_syscall_hook_manager_init() (pakai lambda supaya \n tidak ikut ter-escape)
           if "int ret = samsung_sucompat_hook_init();" not in s:
               init_block = (
                   "\n\tif (ksu_dispatcher_nr < 0) {\n"
@@ -279,7 +279,7 @@ jobs:
               )
               s, ni = re.subn(
                   r'(pr_info\("hook_manager:\s*ksu_hook_manager_init called\\n"\);\s*\n)',
-                  r"\1" + init_block,
+                  lambda m: m.group(1) + init_block,
                   s,
                   count=1,
               )
@@ -300,7 +300,7 @@ jobs:
               )
               s, ne = re.subn(
                   r'(pr_info\("hook_manager:\s*ksu_hook_manager_exit called\\n"\);\s*\n)',
-                  r"\1" + exit_block,
+                  lambda m: m.group(1) + exit_block,
                   s,
                   count=1,
               )
