@@ -36,7 +36,6 @@ jobs:
             -o /tmp/patch-work/samsung.patch
 
           cd ksun-src
-          # 1. Terapkan 6 file yang sudah clean di v3.5.0
           git apply --whitespace=nowarn \
             --include='kernel/compat/samsung_defex.c' \
             --include='kernel/compat/samsung_defex.h' \
@@ -46,7 +45,6 @@ jobs:
             --include='kernel/policy/app_profile.c' \
             /tmp/patch-work/samsung.patch
 
-          # 2. Auto-port 7 file kernel sisanya berbasis anchor (bukan nomor baris)
           python3 - << 'PYEOF'
           import re, sys
 
@@ -63,7 +61,6 @@ jobs:
               print("FAIL:", msg)
               errors.append(msg)
 
-          # Load patch reference for samsung_sucompat block
           patch_txt = read("/tmp/patch-work/samsung.patch")
 
           # 1) kernel/Kbuild
@@ -170,28 +167,22 @@ jobs:
           else:
               print("INFO:", p, "(unchanged)")
 
-          # 4) kernel/hook/arm64/patch_memory.c
+          # 4) kernel/hook/arm64/patch_memory.c (early return guard)
           p = "kernel/hook/arm64/patch_memory.c"
           s = read(p)
           if "CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT" not in s:
               m = re.search(r'(int\s+ksu_patch_text\s*\([^)]*\)\s*\{\s*\n)', s)
               if m:
-                  body_start = m.end()
-                  end_m = re.search(r'(\n\s*return\s+stop_machine\([^;]+;\s*\n\})', s[body_start:])
-                  if end_m:
-                      ret_end = body_start + end_m.end() - 2
-                      guard = (
-                          "#ifdef CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT\n"
-                          '    pr_warn("patch_text disabled for this Samsung target: dst=0x%lx len=%zu flags=0x%x\\n", '
-                          "(unsigned long)dst, len, flags);\n"
-                          "    return -EOPNOTSUPP;\n"
-                          "#else\n"
-                      )
-                      s = s[:body_start] + guard + s[body_start:ret_end] + "\n#endif" + s[ret_end:]
-                      write(p, s)
-                      print("OK:", p)
-                  else:
-                      fail("patch_memory.c: stop_machine return not found")
+                  guard = (
+                      "#ifdef CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT\n"
+                      '    pr_warn("patch_text disabled for this Samsung target: dst=0x%lx len=%zu flags=0x%x\\n", '
+                      "(unsigned long)dst, len, flags);\n"
+                      "    return -EOPNOTSUPP;\n"
+                      "#endif\n"
+                  )
+                  s = s[:m.end()] + guard + s[m.end():]
+                  write(p, s)
+                  print("OK:", p)
               else:
                   fail("patch_memory.c: ksu_patch_text signature not found")
 
@@ -237,7 +228,6 @@ jobs:
           p = "kernel/hook/syscall_hook_manager.c"
           s = read(p)
           if "samsung_sucompat_hook_init" not in s:
-              # Extract exact added block from samsung.patch
               sec = patch_txt.split("diff --git a/kernel/hook/syscall_hook_manager.c ")[1].split("diff --git ")[0]
               hunk1 = sec.split("@@ -21,6")[1].split("@@ -126,6")[0]
               added = "\n".join(line[1:] for line in hunk1.splitlines()[1:] if line.startswith("+"))
