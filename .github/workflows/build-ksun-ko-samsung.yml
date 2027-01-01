@@ -187,7 +187,6 @@ jobs:
                   1,
               )
 
-          # Cek terpisah: pastikan ret = patch_syscall_table(...) & return 0; selalu terpasang
           if "ret = patch_syscall_table(nr, fn);" not in s:
               s, n1 = re.subn(
                   r"([ \t]+)patch_syscall_table\(nr,\s*fn\);\s*\n",
@@ -261,8 +260,8 @@ jobs:
                   else:
                       s = s.replace(anchor, anchor + block, 1)
 
-          if "ksu_dispatcher_nr < 0" not in s:
-              anchor_init = '    pr_info("hook_manager: ksu_hook_manager_init called\\n");\n'
+          # Wajib masuk ke ksu_syscall_hook_manager_init()
+          if "int ret = samsung_sucompat_hook_init();" not in s:
               init_block = (
                   "\n\tif (ksu_dispatcher_nr < 0) {\n"
                   '\t\tpr_warn("hook_manager: dispatcher unavailable; syscall event hooks disabled\\n");\n'
@@ -278,10 +277,17 @@ jobs:
                   "\t}\n"
                   "\tsyscall_hook_manager_initialized = true;\n"
               )
-              s = s.replace(anchor_init, anchor_init + init_block, 1)
+              s, ni = re.subn(
+                  r'(pr_info\("hook_manager:\s*ksu_hook_manager_init called\\n"\);\s*\n)',
+                  r"\1" + init_block,
+                  s,
+                  count=1,
+              )
+              if ni == 0:
+                  print("FAIL: syscall_hook_manager.c init anchor not found")
+                  errors += 1
 
           if "!syscall_hook_manager_initialized" not in s:
-              anchor_exit = '    pr_info("hook_manager: ksu_hook_manager_exit called\\n");\n'
               exit_block = (
                   "\tif (!syscall_hook_manager_initialized) {\n"
                   "#if defined(CONFIG_KSU_SAMSUNG_RKP) && defined(CONFIG_KRETPROBES) && defined(__aarch64__)\n"
@@ -292,7 +298,15 @@ jobs:
                   "\t\treturn;\n"
                   "\t}\n"
               )
-              s = s.replace(anchor_exit, anchor_exit + exit_block, 1)
+              s, ne = re.subn(
+                  r'(pr_info\("hook_manager:\s*ksu_hook_manager_exit called\\n"\);\s*\n)',
+                  r"\1" + exit_block,
+                  s,
+                  count=1,
+              )
+              if ne == 0:
+                  print("FAIL: syscall_hook_manager.c exit anchor not found")
+                  errors += 1
 
           write(p, s)
           print(f"OK: {p}")
