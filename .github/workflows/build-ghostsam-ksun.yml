@@ -99,10 +99,15 @@ jobs:
             echo "ERROR: Binary ksud hasil build tidak ditemukan!"
             exit 1
           fi
-          echo "Copying $KSUD_BIN -> app/src/main/assets/payloads/ksud/ksud-next"
-          cp -f "$KSUD_BIN" app/src/main/assets/payloads/ksud/ksud-next
-          chmod +x app/src/main/assets/payloads/ksud/ksud-next
-          ls -lh app/src/main/assets/payloads/ksud/
+          TARGET_PATH=$(find app -type f -name "ksud-next" | head -n 1)
+          if [ -z "$TARGET_PATH" ]; then
+            TARGET_PATH="app/app/src/main/assets/payloads/ksud/ksud-next"
+            mkdir -p "$(dirname "$TARGET_PATH")"
+          fi
+          echo "Copying $KSUD_BIN -> $TARGET_PATH"
+          cp -f "$KSUD_BIN" "$TARGET_PATH"
+          chmod +x "$TARGET_PATH"
+          ls -lh "$(dirname "$TARGET_PATH")"
 
       - name: Build GhostSam APK
         working-directory: app
