@@ -37,7 +37,7 @@ jobs:
           git apply --reject --whitespace=nowarn /tmp/patch-work/samsung.patch || true
 
           python3 - << 'EOF'
-          import re, pathlib, sys
+          import os, re, pathlib, sys
 
           root = pathlib.Path(".")
           errors = 0
@@ -48,9 +48,20 @@ jobs:
           def write(p, s):
               (root / p).write_text(s, encoding="utf-8")
 
-          # 1. kernel/Kbuild
+          # 1. kernel/Kbuild (+ hardcode override KSU_GIT_VERSION & KSU_VERSION_TAG)
           p = "kernel/Kbuild"
           s = read(p)
+          ksu_ver = os.environ["KSU_GIT_VERSION"].strip()
+          ksu_tag = os.environ["KSU_VERSION_TAG"].strip()
+          print(f"Injecting KSU_GIT_VERSION={ksu_ver}, KSU_VERSION_TAG={ksu_tag} into {p}")
+          s = s.replace("KSU_GIT_VERSION := 1", f"KSU_GIT_VERSION := {ksu_ver}")
+          s = s.replace("KSU_VERSION_TAG := v0.0.1", f"KSU_VERSION_TAG := {ksu_tag}")
+          if "override KSU_GIT_VERSION" not in s:
+              s = (
+                  f"override KSU_GIT_VERSION := {ksu_ver}\n"
+                  f"override KSU_VERSION_TAG := {ksu_tag}\n"
+                  + s
+              )
           if "compat/samsung_kdp.o" not in s:
               s = s.replace(
                   "kernelsu-objs := core/init.o\n",
@@ -348,17 +359,20 @@ jobs:
             ghcr.io/ylarod/ddk-min:android16-6.12 \
             bash -lc '
               set -e
+              git config --global --add safe.directory /workspace || true
               cd /workspace/kernel
               make -C /opt/ddk/kdir/android16-6.12 M=$PWD \
                 ARCH=arm64 LLVM=1 \
-                KSU_GIT_VERSION="$KSU_GIT_VERSION" \
-                KSU_VERSION_TAG="$KSU_VERSION_TAG" \
                 CONFIG_KSU=m \
                 CONFIG_KSU_SAMSUNG_KDP=y \
                 CONFIG_KSU_SAMSUNG_RKP=y \
                 CONFIG_KSU_SAMSUNG_DEFEX=y \
                 CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT=y \
                 modules 2>&1 | tee /out/ko-build.log
+              if grep -q "version fallback: 1" /out/ko-build.log; then
+                echo "ERROR: KSU_GIT_VERSION still fell back to 1!"
+                exit 1
+              fi
               llvm-strip -d kernelsu.ko
               cp kernelsu.ko /out/android16-6.12_kernelsu.ko
               ls -lh /out/android16-6.12_kernelsu.ko
