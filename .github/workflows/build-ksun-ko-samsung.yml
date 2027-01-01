@@ -1,0 +1,108 @@
+name: Build Samsung kernelsu.ko (android16-6.12)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ksun_ref:
+        description: "Tag/branch KernelSU-Next"
+        required: true
+        default: "v3.5.0"
+      target_release:
+        description: "Kernel vermagic target (sesuai A24)"
+        required: true
+        default: "6.12.69-android16-6-abA245FXXSEGZK2-4k"
+      ddk_image:
+        description: "Docker DDK image"
+        required: true
+        default: "ghcr.io/ylarod/ddk-min:android16-6.12"
+
+jobs:
+  build-ko:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout GhostSam fork
+        uses: actions/checkout@v4
+
+      - name: Clone KernelSU-Next
+        run: |
+          git clone --depth 1 --branch "${{ github.event.inputs.ksun_ref }}" \
+            https://github.com/KernelSU-Next/KernelSU-Next.git ksun-src
+
+      - name: Prepare Samsung KDP/RKP/DEFEX patch
+        run: |
+          mkdir -p /tmp/patch-work
+          if [ -f "custom-patches/samsung-v3.5.0.patch" ]; then
+            echo "Memakai custom-patches/samsung-v3.5.0.patch dari repo..."
+            cp custom-patches/samsung-v3.5.0.patch /tmp/patch-work/samsung.patch
+          else
+            echo "Mengunduh patch referensi KernelSU-v3.2.5-samsung-kdp-rkp-defex.patch..."
+            curl -fsSL \
+              "https://raw.githubusercontent.com/DienoX/Root-My-Galaxy-PayloadsS25k30/main/kernelsu/patches/KernelSU-v3.2.5-samsung-kdp-rkp-defex.patch" \
+              -o /tmp/patch-work/samsung.patch
+          fi
+
+          cd ksun-src
+          if git apply --reject --whitespace=nowarn /tmp/patch-work/samsung.patch > /tmp/patch-work/apply.log 2>&1; then
+            echo "Patch berhasil diterapkan bersih tanpa reject!"
+            echo "PATCH_CLEAN=true" >> "$GITHUB_ENV"
+          else
+            echo "Ada hunk yang gagal/reject (wajar karena beda versi v3.2.5 -> v3.5.0)."
+            echo "PATCH_CLEAN=false" >> "$GITHUB_ENV"
+            find . -name "*.rej" | sort > /tmp/patch-work/rej-list.txt
+            cat /tmp/patch-work/apply.log
+            cat /tmp/patch-work/rej-list.txt
+            while read -r r; do
+              mkdir -p "/tmp/patch-work/rejs/$(dirname "$r")"
+              cp "$r" "/tmp/patch-work/rejs/$r"
+            done < /tmp/patch-work/rej-list.txt
+          fi
+
+      - name: Upload patch reject report (jika ada bentrok)
+        if: env.PATCH_CLEAN == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: samsung-patch-rejects-${{ github.event.inputs.ksun_ref }}
+          path: /tmp/patch-work/
+
+      - name: Fail early if patch has rejects
+        if: env.PATCH_CLEAN == 'false'
+        run: |
+          echo "Download artifact 'samsung-patch-rejects-${{ github.event.inputs.ksun_ref }}' lalu kirim ke chat untuk porting patch ke v3.5.0."
+          exit 1
+
+      - name: Build android16-6.12_kernelsu.ko in DDK container
+        if: env.PATCH_CLEAN == 'true'
+        run: |
+          mkdir -p /tmp/ko-out
+          docker run --rm \
+            -v "$PWD/ksun-src:/workspace" \
+            -v "/tmp/ko-out:/out" \
+            -w /workspace/kernel \
+            "${{ github.event.inputs.ddk_image }}" \
+            bash -lc '
+              set -e
+              TARGET_REL="${{ github.event.inputs.target_release }}"
+              if [ -f "$KDIR/include/config/kernel.release" ]; then
+                echo "$TARGET_REL" > "$KDIR/include/config/kernel.release"
+              fi
+              if [ -f "$KDIR/include/generated/utsrelease.h" ]; then
+                sed -i "s/#define UTS_RELEASE .*/#define UTS_RELEASE \"$TARGET_REL\"/" "$KDIR/include/generated/utsrelease.h"
+              fi
+              make -C "$KDIR" M="$PWD" \
+                CONFIG_KSU=m \
+                CONFIG_KSU_SAMSUNG_KDP=y \
+                CONFIG_KSU_SAMSUNG_RKP=y \
+                CONFIG_KSU_SAMSUNG_DEFEX=y \
+                CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT=y \
+                modules
+              llvm-strip -d kernelsu.ko || true
+              cp -v kernelsu.ko /out/android16-6.12_kernelsu.ko
+            '
+          ls -lh /tmp/ko-out/
+
+      - name: Upload Samsung android16-6.12_kernelsu.ko
+        if: env.PATCH_CLEAN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: samsung-ko-android16-6.12-${{ github.event.inputs.ksun_ref }}
+          path: /tmp/ko-out/android16-6.12_kernelsu.ko
