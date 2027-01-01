@@ -90,7 +90,7 @@ jobs:
       - name: Build ksud-next (arm64-v8a)
         working-directory: ksun-src/userspace/ksud
         run: |
-          cargo ndk -t arm64-v8a -p 29 build --release
+          cargo ndk -t arm64-v8a --platform 29 build --release
 
       - name: Replace GhostSam ksud-next payload
         run: |
