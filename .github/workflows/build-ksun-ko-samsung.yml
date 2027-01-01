@@ -167,13 +167,13 @@ jobs:
           write(p, s)
           print(f"OK: {p}")
 
-          # 6. kernel/hook/arm64/syscall_hook.c (escaped \\n!)
+          # 6. kernel/hook/arm64/syscall_hook.c
           p = "kernel/hook/arm64/syscall_hook.c"
           s = read(p)
           if "int ksu_syscall_table_hook(" not in s:
               s = s.replace(
                   "void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)\n{\n",
-                  "int ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)\n{\n\tint ret;\n",
+                  "int ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)\n{\n    int ret;\n",
                   1,
               )
               s = s.replace(
@@ -186,11 +186,30 @@ jobs:
                   '        pr_info("invalid nr: %d\\n", nr);\n        return -EINVAL;\n',
                   1,
               )
-              s = s.replace(
-                  "    patch_syscall_table(nr, fn);\n\n    mutex_unlock(&hooked_entries_lock);\n",
-                  "    ret = patch_syscall_table(nr, fn);\n\tif (ret) {\n\t\tmutex_unlock(&hooked_entries_lock);\n\t\treturn ret;\n\t}\n\n    mutex_unlock(&hooked_entries_lock);\n\treturn 0;\n",
-                  1,
+              s, n1 = re.subn(
+                  r"([ \t]+)patch_syscall_table\(nr,\s*fn\);\s*\n",
+                  r"\1ret = patch_syscall_table(nr, fn);\n"
+                  r"\1if (ret) {\n"
+                  r"\1    mutex_unlock(&hooked_entries_lock);\n"
+                  r"\1    return ret;\n"
+                  r"\1}\n\n",
+                  s,
+                  count=1,
               )
+              if n1 == 0:
+                  print("FAIL: syscall_hook.c patch_syscall_table not found")
+                  errors += 1
+
+              s, n2 = re.subn(
+                  r"([ \t]+)mutex_unlock\(&hooked_entries_lock\);\s*\n\}",
+                  r"\1mutex_unlock(&hooked_entries_lock);\n\1return 0;\n}",
+                  s,
+                  count=1,
+              )
+              if n2 == 0:
+                  print("FAIL: syscall_hook.c mutex_unlock closing not found")
+                  errors += 1
+
           old_disp = (
               "    ksu_syscall_table_hook(ksu_dispatcher_nr,\n"
               "                           (syscall_fn_t)ksu_syscall_dispatcher, NULL);\n"
@@ -287,7 +306,6 @@ jobs:
           write(p, s)
           print(f"OK: {p}")
 
-          # Clean .rej files so tree stays neat
           for rej in root.rglob("*.rej"):
               rej.unlink()
 
