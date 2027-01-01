@@ -72,7 +72,7 @@ jobs:
           write(p, s)
           print(f"OK: {p}")
 
-          # 2. kernel/compat/samsung_kdp.c (missing linux/pid.h for task_pid_nr)
+          # 2. kernel/compat/samsung_kdp.c
           p = "kernel/compat/samsung_kdp.c"
           if (root / p).exists():
               s = read(p)
@@ -186,6 +186,9 @@ jobs:
                   '        pr_info("invalid nr: %d\\n", nr);\n        return -EINVAL;\n',
                   1,
               )
+
+          # Cek terpisah: pastikan ret = patch_syscall_table(...) & return 0; selalu terpasang
+          if "ret = patch_syscall_table(nr, fn);" not in s:
               s, n1 = re.subn(
                   r"([ \t]+)patch_syscall_table\(nr,\s*fn\);\s*\n",
                   r"\1ret = patch_syscall_table(nr, fn);\n"
@@ -200,6 +203,7 @@ jobs:
                   print("FAIL: syscall_hook.c patch_syscall_table not found")
                   errors += 1
 
+          if not re.search(r"mutex_unlock\(&hooked_entries_lock\);\s*\n[ \t]+return 0;\s*\n\}", s):
               s, n2 = re.subn(
                   r"([ \t]+)mutex_unlock\(&hooked_entries_lock\);\s*\n\}",
                   r"\1mutex_unlock(&hooked_entries_lock);\n\1return 0;\n}",
