@@ -36,13 +36,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK r30 (or fallback r27+)
+      - name: Setup Android NDK (using preinstalled SDK)
         run: |
-          sdkmanager --install "ndk;30.0.14904198" || sdkmanager --install "ndk;27.2.12479018"
-          NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT/ndk/"* | sort -V | tail -n 1)
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "ndk;30.0.14904198" || "$SDKMANAGER" --install "ndk;27.2.12479018" || true
+          NDK_DIR=$(ls -d "$SDK_ROOT/ndk/"* | sort -V | tail -n 1)
+          echo "Using NDK: $NDK_DIR"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
 
@@ -78,7 +81,6 @@ jobs:
 
             for f in /tmp/ksun-ko/aarch64_*_kernelsu.ko; do
               base=$(basename "$f")
-              # Normalisasi nama file: aarch64_android16-6.12_kernelsu.ko -> android16-6.12_kernelsu.ko
               target="${base#aarch64_}"
               cp -v "$f" "$DEST/$target"
             done
@@ -112,5 +114,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: GhostSam-KSUN-${{ github.event.inputs.ksun_ref }}-${{ github.event.inputs.build_type }}
-          path: app/app/build/outputs/apk/**/*.apk
+          path: app/**/build/outputs/apk/**/*.apk
           if-no-files-found: warn
