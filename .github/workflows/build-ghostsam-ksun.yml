@@ -1,0 +1,116 @@
+name: Build GhostSam (Custom KernelSU-Next)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ksun_repo:
+        description: "Repo KernelSU-Next (upstream atau fork Samsung-patched)"
+        required: true
+        default: "KernelSU-Next/KernelSU-Next"
+      ksun_ref:
+        description: "Tag/branch KernelSU-Next"
+        required: true
+        default: "v3.5.0"
+      use_custom_ko:
+        description: "Pakai .ko Samsung dari folder custom-ko/ di repo ini? (jika false, download dari Release ksun_repo)"
+        type: boolean
+        default: false
+      build_type:
+        description: "Tipe APK (debug tidak butuh keystore)"
+        type: choice
+        options:
+          - debug
+          - release
+        default: "debug"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout GhostSam fork
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK r30 (or fallback r27+)
+        run: |
+          sdkmanager --install "ndk;30.0.14904198" || sdkmanager --install "ndk;27.2.12479018"
+          NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT/ndk/"* | sort -V | tail -n 1)
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Setup Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Clone KernelSU-Next
+        run: |
+          git clone --depth 1 --branch "${{ github.event.inputs.ksun_ref }}" \
+            "https://github.com/${{ github.event.inputs.ksun_repo }}.git" ksun-src
+
+      - name: Stage kernelsu.ko into userspace/ksud/bin/aarch64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DEST="ksun-src/userspace/ksud/bin/aarch64"
+          mkdir -p "$DEST"
+
+          if [ "${{ github.event.inputs.use_custom_ko }}" = "true" ]; then
+            echo "Menggunakan .ko custom dari custom-ko/..."
+            cp -v custom-ko/*.ko "$DEST/"
+          else
+            echo "Mengunduh .ko dari release ${{ github.event.inputs.ksun_ref }}..."
+            gh release download "${{ github.event.inputs.ksun_ref }}" \
+              --repo "${{ github.event.inputs.ksun_repo }}" \
+              --pattern "aarch64_android*_kernelsu.ko" \
+              --dir /tmp/ksun-ko
+
+            for f in /tmp/ksun-ko/aarch64_*_kernelsu.ko; do
+              base=$(basename "$f")
+              # Normalisasi nama file: aarch64_android16-6.12_kernelsu.ko -> android16-6.12_kernelsu.ko
+              target="${base#aarch64_}"
+              cp -v "$f" "$DEST/$target"
+            done
+          fi
+          ls -lh "$DEST"
+
+      - name: Build ksud-next (arm64-v8a)
+        working-directory: ksun-src
+        run: |
+          cargo ndk -t arm64-v8a build --release --manifest-path userspace/ksud/Cargo.toml
+          ls -lh target/aarch64-linux-android/release/ksud
+
+      - name: Replace GhostSam ksud-next payload
+        run: |
+          cp -f ksun-src/target/aarch64-linux-android/release/ksud \
+            app/src/main/assets/payloads/ksud/ksud-next
+          chmod +x app/src/main/assets/payloads/ksud/ksud-next
+          ls -lh app/src/main/assets/payloads/ksud/
+
+      - name: Build GhostSam APK
+        working-directory: app
+        run: |
+          chmod +x gradlew
+          if [ "${{ github.event.inputs.build_type }}" = "release" ]; then
+            ./gradlew assembleRelease
+          else
+            ./gradlew assembleDebug
+          fi
+
+      - name: Upload GhostSam APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhostSam-KSUN-${{ github.event.inputs.ksun_ref }}-${{ github.event.inputs.build_type }}
+          path: app/app/build/outputs/apk/**/*.apk
+          if-no-files-found: warn
